@@ -23,8 +23,8 @@
 # What it does:
 #   Runs in the background. While a chosen Android game is the window in front
 #   and the mouse is over it, the Windows cursor is kept inside the window and
-#   hidden, so only the game's own cursor shows. Alt+Tab, the Win key, or
-#   holding Alt gives the normal cursor back straight away.
+#   hidden, so only the game's own cursor shows. Pressing Win or Alt (Win+V,
+#   Alt+Tab, ...) gives the normal cursor back until the game is clicked again.
 #
 # Why:
 #   WSA does not lock the mouse for Android games. In games that draw their own

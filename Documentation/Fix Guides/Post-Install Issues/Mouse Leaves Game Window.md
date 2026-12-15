@@ -33,7 +33,7 @@ powershell -ExecutionPolicy Bypass -File .\WSAMouseLock.ps1 -Install
 <br />
 
 ##### Notes:
-- To get the normal cursor back, press Alt+Tab or the Windows key, or hold Alt.
+- To get the normal cursor back, press the Windows key or Alt (this includes shortcuts such as Win+V for clipboard history, and Alt+Tab). Click back into the game to lock the mouse again.
 - The mouse is only locked once it is over the game, so the title bar can still be used to move or close the window.
 - To keep the Windows cursor visible and only lock the mouse, install with ``-KeepCursor``.
 - If the extra right click causes problems in a game, install with ``-NoRightClickFix``.

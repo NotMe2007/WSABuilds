@@ -32,8 +32,9 @@
 //     - when the right mouse button is let go over the game, a quick extra
 //       right click is sent, because WSA sometimes drops the release and the
 //       game keeps turning the camera as if the button were still held.
-//   All of this is undone as soon as another window comes to the front
-//   (Alt+Tab, Win key) or while Alt is held, and when the program exits.
+//   All of this is undone as soon as another window comes to the front, and
+//   when the program exits. Pressing Win or Alt (for example Win+V for the
+//   clipboard) also frees the mouse until the game itself is clicked again.
 //
 // Compiled at runtime by WSAMouseLock.ps1 (Add-Type), no build step needed.
 
@@ -63,6 +64,8 @@ public static class WSAMouseLock
     [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr hInst, int x, int y, int w, int h, byte[] and, byte[] xor);
     [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr hCursor, uint id);
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint winIni);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
     [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -71,6 +74,7 @@ public static class WSAMouseLock
     struct INPUT { public uint type; public MOUSEINPUT mi; }
 
     const int VK_MENU = 0x12;
+    const int VK_LWIN = 0x5B, VK_RWIN = 0x5C, VK_LBUTTON = 0x01;
     const int VK_RBUTTON = 0x02;
     const uint MOUSEEVENTF_RIGHTDOWN = 0x0008, MOUSEEVENTF_RIGHTUP = 0x0010;
 
@@ -89,6 +93,8 @@ public static class WSAMouseLock
     }
     const uint SPI_SETCURSORS = 0x0057;
     static readonly uint[] HiddenCursors = { 32512, 32513, 32649 }; // arrow, I-beam, hand
+
+    static bool KeyDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
     static bool locked;
     static bool hidden;
@@ -131,6 +137,7 @@ public static class WSAMouseLock
         int lastClipTick = 0;
         bool rightWasDown = false;
         int ignoreRightUntil = 0;
+        bool paused = false;
 
         try
         {
@@ -139,9 +146,10 @@ public static class WSAMouseLock
                 Thread.Sleep(10);
                 IntPtr fg = GetForegroundWindow();
                 bool want = false;
+                bool isTarget = false;
                 RECT clip = new RECT();
 
-                if (fg != IntPtr.Zero && !IsIconic(fg) && (GetAsyncKeyState(VK_MENU) & 0x8000) == 0)
+                if (fg != IntPtr.Zero && !IsIconic(fg))
                 {
                     uint pid;
                     GetWindowThreadProcessId(fg, out pid);
@@ -154,6 +162,7 @@ public static class WSAMouseLock
                     GetClassName(fg, cls, cls.Capacity);
                     if (proc.Equals(wsaProcessName, StringComparison.OrdinalIgnoreCase) && apps.Contains(cls.ToString()))
                     {
+                        isTarget = true;
                         RECT r; GetClientRect(fg, out r);
                         POINT tl = new POINT { X = r.Left, Y = r.Top };
                         POINT br = new POINT { X = r.Right, Y = r.Bottom };
@@ -162,7 +171,22 @@ public static class WSAMouseLock
                         // Only grab the mouse once it is over the window, so the
                         // title bar can still be used to move or close it.
                         bool inside = c.X >= tl.X && c.X < br.X && c.Y >= tl.Y && c.Y < br.Y;
-                        if (inside || locked)
+
+                        // Win or Alt (Win+V clipboard, emoji panel, Alt+Tab...) frees the
+                        // mouse until the user clicks back into the game itself, not into
+                        // a popup lying on top of it.
+                        if (KeyDown(VK_LWIN) || KeyDown(VK_RWIN) || KeyDown(VK_MENU))
+                        {
+                            if (!paused) Log(log, "paused (Win/Alt)");
+                            paused = true;
+                        }
+                        else if (paused && inside && (KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON)) && GetAncestor(WindowFromPoint(c), 2) == fg)
+                        {
+                            paused = false;
+                            Log(log, "resumed (clicked into game)");
+                        }
+
+                        if (!paused && (inside || locked))
                         {
                             want = true;
                             clip = new RECT { Left = tl.X, Top = tl.Y, Right = br.X, Bottom = br.Y };
@@ -196,6 +220,7 @@ public static class WSAMouseLock
                 else
                 {
                     rightWasDown = false;
+                    if (!isTarget) paused = false; // Alt+Tab away and back starts fresh
                     if (locked || hidden) { Restore(); lastLogged = IntPtr.Zero; }
                 }
             }
