@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WSA Paste Fix</string>
+    <string name="service_description">Makes Ctrl+V, Ctrl+C and Ctrl+X work in text boxes of apps that ignore them, such as Roblox. It only reads key presses to spot these three shortcuts and never stores or sends anything.</string>
+</resources>
