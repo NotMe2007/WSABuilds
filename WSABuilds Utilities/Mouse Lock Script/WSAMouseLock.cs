@@ -29,8 +29,11 @@
 //       camera can't run off the edge and leave the game stuck mid-drag;
 //     - the Windows arrow, I-beam and hand cursors are swapped for a blank
 //       one, so only the cursor the game draws itself is visible.
-//   Both are undone as soon as another window comes to the front (Alt+Tab,
-//   Win key) or while Alt is held, and when the program exits.
+//     - when the right mouse button is let go over the game, a quick extra
+//       right click is sent, because WSA sometimes drops the release and the
+//       game keeps turning the camera as if the button were still held.
+//   All of this is undone as soon as another window comes to the front
+//   (Alt+Tab, Win key) or while Alt is held, and when the program exits.
 //
 // Compiled at runtime by WSAMouseLock.ps1 (Add-Type), no build step needed.
 
@@ -60,8 +63,30 @@ public static class WSAMouseLock
     [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr hInst, int x, int y, int w, int h, byte[] and, byte[] xor);
     [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr hCursor, uint id);
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint winIni);
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT { public uint type; public MOUSEINPUT mi; }
 
     const int VK_MENU = 0x12;
+    const int VK_RBUTTON = 0x02;
+    const uint MOUSEEVENTF_RIGHTDOWN = 0x0008, MOUSEEVENTF_RIGHTUP = 0x0010;
+
+    // WSA sometimes drops the release of the right mouse button, so the game
+    // keeps turning the camera as if it were still held. After a real release
+    // over the game, a quick extra right click is sent: WSA ignores its press
+    // (it already thinks the button is down) and passes on its release.
+    static void NudgeRightRelease()
+    {
+        var down = new INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_RIGHTDOWN } };
+        var up = new INPUT { type = 0, mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_RIGHTUP } };
+        int size = Marshal.SizeOf(typeof(INPUT));
+        SendInput(1, new[] { down }, size);
+        Thread.Sleep(15);
+        SendInput(1, new[] { up }, size);
+    }
     const uint SPI_SETCURSORS = 0x0057;
     static readonly uint[] HiddenCursors = { 32512, 32513, 32649 }; // arrow, I-beam, hand
 
@@ -93,15 +118,19 @@ public static class WSAMouseLock
         hidden = true;
     }
 
-    public static void Run(string wsaProcessName, string[] packages, bool hideCursor, string log)
+    public static void Run(string wsaProcessName, string[] packages, bool hideCursor, bool fixRightClick, string log)
     {
         var apps = new HashSet<string>(packages, StringComparer.OrdinalIgnoreCase);
         AppDomain.CurrentDomain.ProcessExit += (s, e) => Restore();
-        Log(log, "started, apps=" + string.Join(",", packages) + ", hideCursor=" + hideCursor);
+        Log(log, "started, apps=" + string.Join(",", packages) + ", hideCursor=" + hideCursor + ", fixRightClick=" + fixRightClick);
         var cls = new StringBuilder(256);
         IntPtr lastLogged = IntPtr.Zero;
         uint lastPid = 0;
         string proc = "";
+        RECT lastClip = new RECT();
+        int lastClipTick = 0;
+        bool rightWasDown = false;
+        int ignoreRightUntil = 0;
 
         try
         {
@@ -144,14 +173,30 @@ public static class WSAMouseLock
 
                 if (want)
                 {
-                    ClipCursor(ref clip); // re-applied each tick so moving/resizing the window is followed
+                    // Only re-clip when the window moved or resized, or the clip was lost
+                    if (!locked || Environment.TickCount - lastClipTick > 500 || clip.Left != lastClip.Left || clip.Top != lastClip.Top || clip.Right != lastClip.Right || clip.Bottom != lastClip.Bottom)
+                    {
+                        ClipCursor(ref clip);
+                        lastClip = clip;
+                        lastClipTick = Environment.TickCount;
+                    }
                     locked = true;
                     if (hideCursor) HideCursor();
+
+                    bool rightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+                    if (fixRightClick && rightWasDown && !rightDown && Environment.TickCount > ignoreRightUntil)
+                    {
+                        Thread.Sleep(30);
+                        NudgeRightRelease();
+                        ignoreRightUntil = Environment.TickCount + 150; // don't react to our own click
+                        rightDown = false;
+                    }
+                    rightWasDown = rightDown;
                 }
-                else if (locked || hidden)
+                else
                 {
-                    Restore();
-                    lastLogged = IntPtr.Zero;
+                    rightWasDown = false;
+                    if (locked || hidden) { Restore(); lastLogged = IntPtr.Zero; }
                 }
             }
         }

@@ -30,7 +30,8 @@
 #   WSA does not lock the mouse for Android games. In games that draw their own
 #   cursor (Roblox and other native game engines) two cursors show at once,
 #   and turning the camera by dragging lets the Windows cursor run off the
-#   window, which leaves the game stuck mid-drag. See the guide
+#   window, which leaves the game stuck mid-drag. WSA can also drop the release
+#   of the right mouse button, so the camera keeps turning after letting go. See the guide
 #   "Mouse Leaves Game Window.md" in Fix Guides/Post-Install Issues.
 #
 # Usage:
@@ -43,6 +44,7 @@
 #
 #   -Apps com.example.game,com.other.game   Apps to lock to (default: Roblox)
 #   -KeepCursor                             Lock the mouse but don't hide the Windows cursor
+#   -NoRightClickFix                        Don't send the extra right click after letting go
 #
 # Requirements:
 #   - Windows Subsystem for Android (no adb needed)
@@ -51,13 +53,15 @@ param(
     [switch]$Install,
     [switch]$Uninstall,
     [string[]]$Apps = @('com.roblox.client'),
-    [switch]$KeepCursor
+    [switch]$KeepCursor,
+    [switch]$NoRightClickFix
 )
 
 $StartupLnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'WSAMouseLock.lnk'
 $PowerShellExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $RunArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Apps $($Apps -join ',')"
 If ($KeepCursor) { $RunArgs += ' -KeepCursor' }
+If ($NoRightClickFix) { $RunArgs += ' -NoRightClickFix' }
 
 Function Stop-RunningCopy {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
@@ -108,4 +112,4 @@ If ((Test-Path $Log) -And (Get-Item $Log).Length -Gt 1MB) { Remove-Item $Log }
 
 $AppList = @($Apps | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 Add-Type -Path (Join-Path $PSScriptRoot 'WSAMouseLock.cs')
-[WSAMouseLock]::Run('WsaClient', $AppList, -Not $KeepCursor, $Log)
+[WSAMouseLock]::Run('WsaClient', $AppList, -Not $KeepCursor, -Not $NoRightClickFix, $Log)
