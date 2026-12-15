@@ -36,6 +36,10 @@
 #   WSAApkInstaller.bat app1.apk app2.apk   Install the given files (drag and drop works)
 #   powershell -ExecutionPolicy Bypass -File WSAApkInstaller.ps1 -AddShortcut
 #                                           Add "Install Android app" to the Start menu
+#   powershell -ExecutionPolicy Bypass -File WSAApkInstaller.ps1 -Associate
+#                                           Make double-clicking an .apk install it into WSA
+#   powershell -ExecutionPolicy Bypass -File WSAApkInstaller.ps1 -Unassociate
+#                                           Undo -Associate (.apk goes back to the previous app)
 #
 # Requirements:
 #   - adb (winget install Google.PlatformTools)
@@ -43,6 +47,8 @@
 
 param(
     [switch]$AddShortcut,
+    [switch]$Associate,
+    [switch]$Unassociate,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Apk
 )
 
@@ -109,6 +115,47 @@ If ($AddShortcut) {
     $Lnk.Description = 'Pick an APK from Downloads and install it into Windows Subsystem for Android'
     $Lnk.Save()
     Write-Output "Shortcut created: $LnkPath"
+    exit 0
+}
+
+# -Associate / -Unassociate: make .apk files open with this installer (current user only, no admin needed).
+# Written under HKCU\Software\Classes, which takes priority over machine-wide
+# associations (for example ones added by BlueStacks or other emulators).
+If ($Associate -Or $Unassociate) {
+    $ProgId = 'WSABuilds.ApkFile'
+    $Classes = 'HKCU:\Software\Classes'
+    $ExtKey = "$Classes\.apk"
+    If ($Associate) {
+        $Icon = "$env:SystemRoot\System32\shell32.dll,162"
+        $Wsa = Get-AppxPackage -Name MicrosoftCorporationII.WindowsSubsystemForAndroid -ErrorAction SilentlyContinue
+        If ($Wsa -And (Test-Path (Join-Path $Wsa.InstallLocation 'WsaSettings.exe'))) {
+            $Icon = (Join-Path $Wsa.InstallLocation 'WsaSettings.exe') + ',0'
+        }
+        $Command = "`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" `"%1`""
+        New-Item -Path "$Classes\$ProgId\shell\open\command" -Force | Out-Null
+        Set-Item -Path "$Classes\$ProgId" -Value 'Android app (WSA)'
+        New-Item -Path "$Classes\$ProgId\DefaultIcon" -Force | Set-Item -Value $Icon
+        Set-ItemProperty -Path "$Classes\$ProgId\shell\open" -Name '(default)' -Value 'Install into WSA'
+        Set-Item -Path "$Classes\$ProgId\shell\open\command" -Value $Command
+        If (-Not (Test-Path $ExtKey)) { New-Item -Path $ExtKey -Force | Out-Null }
+        $Old = (Get-ItemProperty -Path $ExtKey -ErrorAction SilentlyContinue).'(default)'
+        If ($Old -And $Old -Ne $ProgId) { Set-ItemProperty -Path $ExtKey -Name 'WSABuilds.Previous' -Value $Old }
+        Set-Item -Path $ExtKey -Value $ProgId
+        New-Item -Path "$ExtKey\OpenWithProgids" -Force | Out-Null
+        New-ItemProperty -Path "$ExtKey\OpenWithProgids" -Name $ProgId -PropertyType None -Value ([byte[]]@()) -Force | Out-Null
+        Write-Output "Double-clicking an .apk now installs it into WSA."
+    }
+    Else {
+        $Previous = (Get-ItemProperty -Path $ExtKey -ErrorAction SilentlyContinue).'WSABuilds.Previous'
+        If ($Previous) { Set-Item -Path $ExtKey -Value $Previous; Remove-ItemProperty -Path $ExtKey -Name 'WSABuilds.Previous' }
+        ElseIf (Test-Path $ExtKey) { Remove-ItemProperty -Path $ExtKey -Name '(default)' -ErrorAction SilentlyContinue }
+        Remove-ItemProperty -Path "$ExtKey\OpenWithProgids" -Name $ProgId -ErrorAction SilentlyContinue
+        Remove-Item -Path "$Classes\$ProgId" -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Output ".apk files no longer open with the WSA APK Installer."
+    }
+    # Tell Explorer the association changed so icons and double-click update right away
+    Add-Type -Namespace WSABuilds -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);'
+    [WSABuilds.Shell]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
     exit 0
 }
 

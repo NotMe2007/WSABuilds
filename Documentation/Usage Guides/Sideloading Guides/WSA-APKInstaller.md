@@ -32,6 +32,19 @@ powershell -ExecutionPolicy Bypass -File .\WSAApkInstaller.ps1 -AddShortcut
 
 <br />
 
+***Step 5. (Optional) Make double-clicking any .apk file install it into WSA by running:***
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\WSAApkInstaller.ps1 -Associate
+```
+
+***The next time you double-click an .apk, Windows asks which app to use. Pick "Android app (WSA)" (shown as Windows PowerShell on some builds), then click "Always".***
+
+> [!NOTE]
+> This only changes the setting for your user account and needs no admin rights. It takes priority over .apk associations added by emulators such as BlueStacks or LDPlayer. To undo it, run the same command with ``-Unassociate``.
+
+<br />
+
 ## Installing an APK
 
 ***Step 1. Open "Install Android app" from the Start menu, or double-click ``WSAApkInstaller.bat``.***
