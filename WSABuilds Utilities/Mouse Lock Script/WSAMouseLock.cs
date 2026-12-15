@@ -1,0 +1,160 @@
+// WSAMouseLock
+// Version: 0.0.1a
+//
+//
+// This file is part of the WSABuilds project.
+//
+// WSAMouseLock is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// WSAMouseLock is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with WSAMouseLock.  If not, see <https://www.gnu.org/licenses/>.
+//
+// Copyright (C) 2026 NotMe2007
+//
+//
+// How it works:
+//   Every Android app window is owned by WsaClient.exe and its window class is
+//   the app's package name (for example "com.roblox.client"). Every 10 ms this
+//   checks the window in front. When it is one of the chosen apps and the
+//   mouse is over it:
+//     - ClipCursor keeps the Windows cursor inside the window, so dragging the
+//       camera can't run off the edge and leave the game stuck mid-drag;
+//     - the Windows arrow, I-beam and hand cursors are swapped for a blank
+//       one, so only the cursor the game draws itself is visible.
+//   Both are undone as soon as another window comes to the front (Alt+Tab,
+//   Win key) or while Alt is held, and when the program exits.
+//
+// Compiled at runtime by WSAMouseLock.ps1 (Add-Type), no build step needed.
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class WSAMouseLock
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct POINT { public int X, Y; }
+
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern bool ClipCursor(ref RECT r);
+    [DllImport("user32.dll", EntryPoint = "ClipCursor")] static extern bool ClipCursorNone(IntPtr r);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr hInst, int x, int y, int w, int h, byte[] and, byte[] xor);
+    [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr hCursor, uint id);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint winIni);
+
+    const int VK_MENU = 0x12;
+    const uint SPI_SETCURSORS = 0x0057;
+    static readonly uint[] HiddenCursors = { 32512, 32513, 32649 }; // arrow, I-beam, hand
+
+    static bool locked;
+    static bool hidden;
+
+    static void Log(string log, string text)
+    {
+        try { System.IO.File.AppendAllText(log, DateTime.Now.ToString("s") + " " + text + Environment.NewLine); } catch { }
+    }
+
+    public static void Restore()
+    {
+        if (locked) { ClipCursorNone(IntPtr.Zero); locked = false; }
+        if (hidden) { SystemParametersInfo(SPI_SETCURSORS, 0, IntPtr.Zero, 0); hidden = false; }
+    }
+
+    static void HideCursor()
+    {
+        if (hidden) return;
+        var and = new byte[128]; var xor = new byte[128];
+        for (int i = 0; i < and.Length; i++) and[i] = 0xFF; // fully transparent 32x32
+        foreach (var id in HiddenCursors)
+        {
+            // SetSystemCursor takes ownership of the handle, so make one per cursor
+            IntPtr blank = CreateCursor(IntPtr.Zero, 0, 0, 32, 32, and, xor);
+            SetSystemCursor(blank, id);
+        }
+        hidden = true;
+    }
+
+    public static void Run(string wsaProcessName, string[] packages, bool hideCursor, string log)
+    {
+        var apps = new HashSet<string>(packages, StringComparer.OrdinalIgnoreCase);
+        AppDomain.CurrentDomain.ProcessExit += (s, e) => Restore();
+        Log(log, "started, apps=" + string.Join(",", packages) + ", hideCursor=" + hideCursor);
+        var cls = new StringBuilder(256);
+        IntPtr lastLogged = IntPtr.Zero;
+        uint lastPid = 0;
+        string proc = "";
+
+        try
+        {
+            while (true)
+            {
+                Thread.Sleep(10);
+                IntPtr fg = GetForegroundWindow();
+                bool want = false;
+                RECT clip = new RECT();
+
+                if (fg != IntPtr.Zero && !IsIconic(fg) && (GetAsyncKeyState(VK_MENU) & 0x8000) == 0)
+                {
+                    uint pid;
+                    GetWindowThreadProcessId(fg, out pid);
+                    if (pid != lastPid)
+                    {
+                        lastPid = pid; proc = "";
+                        try { proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+                    }
+                    cls.Clear();
+                    GetClassName(fg, cls, cls.Capacity);
+                    if (proc.Equals(wsaProcessName, StringComparison.OrdinalIgnoreCase) && apps.Contains(cls.ToString()))
+                    {
+                        RECT r; GetClientRect(fg, out r);
+                        POINT tl = new POINT { X = r.Left, Y = r.Top };
+                        POINT br = new POINT { X = r.Right, Y = r.Bottom };
+                        ClientToScreen(fg, ref tl); ClientToScreen(fg, ref br);
+                        POINT c; GetCursorPos(out c);
+                        // Only grab the mouse once it is over the window, so the
+                        // title bar can still be used to move or close it.
+                        bool inside = c.X >= tl.X && c.X < br.X && c.Y >= tl.Y && c.Y < br.Y;
+                        if (inside || locked)
+                        {
+                            want = true;
+                            clip = new RECT { Left = tl.X, Top = tl.Y, Right = br.X, Bottom = br.Y };
+                            if (fg != lastLogged) { Log(log, "locking to " + cls); lastLogged = fg; }
+                        }
+                    }
+                }
+
+                if (want)
+                {
+                    ClipCursor(ref clip); // re-applied each tick so moving/resizing the window is followed
+                    locked = true;
+                    if (hideCursor) HideCursor();
+                }
+                else if (locked || hidden)
+                {
+                    Restore();
+                    lastLogged = IntPtr.Zero;
+                }
+            }
+        }
+        finally { Restore(); }
+    }
+}
